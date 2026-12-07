@@ -13,11 +13,12 @@
 
 pub mod grammar;
 pub mod lexer;
+mod tree;
 
 use crate::error::{CypherError, ErrorKind, Expected, Span};
 use crate::error::{Note, NoteLevel};
 use crate::syntax::{CypherLang, SyntaxKind, SyntaxNode};
-use rowan::{GreenNodeBuilder, Language};
+use rowan::Language;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -55,8 +56,8 @@ pub(crate) struct Parser<'a> {
     input: &'a str,
     /// The underlying lexer, advanced one token at a time.
     lexer: lexer::Lexer<'a>,
-    /// The rowan green-tree builder that accumulates CST nodes.
-    pub(crate) builder: GreenNodeBuilder<'static>,
+    /// The green-tree builder that accumulates CST nodes.
+    pub(crate) builder: tree::TreeBuilder,
     /// The syntactic kind of the current (lookahead) token.
     current_kind: SyntaxKind,
     /// The byte length of the current token.
@@ -81,7 +82,7 @@ impl<'a> Parser<'a> {
         Self {
             input,
             lexer,
-            builder: GreenNodeBuilder::new(),
+            builder: tree::TreeBuilder::default(),
             current_kind,
             current_len,
             errors: Vec::new(),
@@ -392,12 +393,12 @@ impl<'a> Parser<'a> {
     }
 
     /// Returns a checkpoint for conditional node wrapping.
-    pub(crate) fn checkpoint(&self) -> rowan::Checkpoint {
+    pub(crate) fn checkpoint(&self) -> tree::Checkpoint {
         self.builder.checkpoint()
     }
 
     /// Starts a node at a previously recorded checkpoint.
-    pub(crate) fn start_node_at(&mut self, checkpoint: rowan::Checkpoint, kind: SyntaxKind) {
+    pub(crate) fn start_node_at(&mut self, checkpoint: tree::Checkpoint, kind: SyntaxKind) {
         self.builder
             .start_node_at(checkpoint, CypherLang::kind_to_raw(kind));
     }
