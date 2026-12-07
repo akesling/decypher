@@ -50,6 +50,18 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Create a lexer for `input` that resumes at byte offset `pos`, which
+    /// must be the start of a token: the lexer keeps no state but its
+    /// position, so it then yields exactly the tokens a lexer started at 0
+    /// yields from that token on.
+    pub(crate) fn at(input: &'a str, pos: usize) -> Self {
+        Self {
+            input,
+            chars: input[pos..].chars(),
+            pos,
+        }
+    }
+
     /// Peek at the next character without consuming it.
     fn peek(&self) -> Option<char> {
         self.chars.clone().next()

@@ -19,6 +19,8 @@ use crate::error::{Note, NoteLevel};
 use crate::syntax::{CypherLang, SyntaxKind, SyntaxNode};
 use rowan::{GreenNodeBuilder, Language};
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::collections::HashMap;
 
 /// Result of parsing: a CST and any diagnostics.
 pub struct Parse {
@@ -63,6 +65,9 @@ pub(crate) struct Parser<'a> {
     errors: Vec<CypherError>,
     /// The byte offset of the current token within `input`.
     byte_pos: usize,
+    /// Where each `(` closes, built on first use: see
+    /// [`Parser::lexer_after_group`].
+    group_ends: OnceCell<HashMap<usize, usize>>,
 }
 
 impl<'a> Parser<'a> {
@@ -81,6 +86,7 @@ impl<'a> Parser<'a> {
             current_len,
             errors: Vec::new(),
             byte_pos: 0,
+            group_ends: OnceCell::new(),
         }
     }
 
@@ -396,6 +402,29 @@ impl<'a> Parser<'a> {
             .start_node_at(checkpoint, CypherLang::kind_to_raw(kind));
     }
 
+    /// With the current token a `(`, a lexer resuming just past the `)`
+    /// that closes the group it opens, or `None` when nothing closes it.
+    ///
+    /// The `)` closing a group is the first `)` after the `(` at which
+    /// every `(`, `[` and `{` opened since has been closed by some `)`, `]`
+    /// or `}`: one count over all three kinds, so a `)` inside a property
+    /// map, list or nested group is skipped. In terms of the running count
+    /// over the whole input (each opener +1, each closer -1, `h(t)` being
+    /// the count before token `t`), it is the first `)` after the `(` with
+    /// `h` one above the `(`'s own.
+    ///
+    /// Asked once per `(` in expression position, a scan from each `(` to
+    /// its `)` would cost time quadratic in the nesting depth; instead the
+    /// answer for every `(` is computed in one pass over the input, the
+    /// first time any is asked.
+    pub(crate) fn lexer_after_group(&self) -> Option<lexer::Lexer<'a>> {
+        let end = *self
+            .group_ends
+            .get_or_init(|| group_ends(self.input))
+            .get(&self.byte_pos)?;
+        Some(lexer::Lexer::at(self.input, end))
+    }
+
     /// Peeks the next non-trivia token kind without consuming it.
     pub(crate) fn peek_next_non_trivia(&self) -> Option<SyntaxKind> {
         let mut lx = self.lexer.clone();
@@ -707,10 +736,72 @@ fn kind_to_str(kind: SyntaxKind) -> Cow<'static, str> {
     }
 }
 
+/// For every `(` in `input` that some `)` closes, the byte offset of the
+/// `(` mapped to the byte offset just past that `)` (see
+/// [`Parser::lexer_after_group`]), in one pass over the tokens.
+fn group_ends(input: &str) -> HashMap<usize, usize> {
+    // Each token's kind, start and end, and the running count before it.
+    let mut tokens = Vec::new();
+    let mut lexer = lexer::Lexer::new(input);
+    let mut start = 0;
+    let mut height: i64 = 0;
+    while let Some(tok) = lexer.advance() {
+        let end = start + tok.text_len;
+        tokens.push((tok.kind, start, end, height));
+        match tok.kind {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => height += 1,
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => height -= 1,
+            _ => {}
+        }
+        start = end;
+    }
+    // Backwards: the end of the first `)` after the current token, by the
+    // count before that `)`.
+    let mut next_close: HashMap<i64, usize> = HashMap::new();
+    let mut ends = HashMap::new();
+    for &(kind, start, end, height) in tokens.iter().rev() {
+        match kind {
+            SyntaxKind::L_PAREN => {
+                if let Some(&close) = next_close.get(&(height + 1)) {
+                    ends.insert(start, close);
+                }
+            }
+            SyntaxKind::R_PAREN => {
+                next_close.insert(height, end);
+            }
+            _ => {}
+        }
+    }
+    ends
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use assert2::check;
+
+    /// The `)` closing each `(` is the first after it where one count over
+    /// `()`, `[]` and `{}` together returns to the `(`'s level — the
+    /// count's rule, not a balanced match per kind.
+    #[test]
+    fn group_ends_follow_the_one_delimiter_count() {
+        let ends = |input: &str| {
+            let mut found: Vec<(usize, usize)> = group_ends(input).into_iter().collect();
+            found.sort();
+            found
+        };
+        // `((a)) - (b)`: nested, then a later group.
+        check!(ends("((a)) - (b)") == vec![(0, 5), (1, 4), (8, 11)]);
+        // A `)` inside a map or list does not close the group.
+        check!(ends("(n {k: (1)})-->()") == vec![(0, 12), (7, 10), (15, 17)]);
+        check!(ends("(x[(1)])") == vec![(0, 8), (3, 6)]);
+        // Unclosed: no end.
+        check!(ends("((a)") == vec![(1, 4)]);
+        // A stray `]` puts the count below the `(`'s level for good.
+        check!(ends("(]))") == vec![]);
+        // A stray `[` keeps it above until something closes it.
+        check!(ends("([)))") == vec![(0, 4)]);
+    }
 
     #[test]
     fn test_flat_token_tree() {

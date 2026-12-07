@@ -1103,36 +1103,18 @@ fn looks_like_relationships_pattern(p: &Parser) -> bool {
 /// e.g. `(n)-[:REL]->()`, `WHERE NOT (a)-->(b)`) rather than a grouped
 /// (parenthesized) expression (e.g. `(1 + 2)`, `(-3) - 2`).
 ///
-/// Because `p.current_kind() == L_PAREN` here, the parser's internal lexer
-/// cursor (`p.lexer`) has *already* advanced past that `(` — unlike
-/// [`looks_like_relationships_pattern`], whose callers still have the `(`
-/// ahead of them. Cloning `p.lexer` therefore starts scanning from the
-/// first token *inside* the parenthesized group, not from the `(` itself.
+/// What decides it is what follows the `)` that closes the group — the
+/// one that tracks nested delimiters (property maps, dynamic labels, list
+/// indices, nested parens, …), so a `)`/`]`/`}` belonging to an inner
+/// construct isn't mistaken for the group's own close paren. The parser
+/// knows where every group closes ([`Parser::lexer_after_group`]), so the
+/// question costs no scan of the group: scanning it from every `(` made
+/// `((…))` nested `n` deep cost time quadratic in `n`.
 fn looks_like_bare_relationships_pattern(p: &Parser) -> bool {
-    let mut lx = p.lexer.clone();
-    // Scan to the `)` that closes this initial group, tracking nested
-    // delimiters (property maps, dynamic labels, list indices, nested
-    // parens, …) so a `)`/`]`/`}` belonging to an inner construct doesn't
-    // get mistaken for the group's own close paren.
-    let mut depth: i32 = 0;
-    loop {
-        let tok = match lx.advance() {
-            Some(t) => t,
-            None => return false,
-        };
-        match tok.kind {
-            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => depth += 1,
-            SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => depth -= 1,
-            SyntaxKind::R_PAREN => {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-            }
-            _ => {}
-        }
+    match p.lexer_after_group() {
+        Some(mut lx) => relationship_chain_follows(&mut lx),
+        None => false,
     }
-    relationship_chain_follows(&mut lx)
 }
 
 /// After a closing `)`, decide whether what follows continues a
