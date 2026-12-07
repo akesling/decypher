@@ -1154,6 +1154,8 @@ fn build_properties(p: Properties) -> Result<ast_c::Properties> {
             entries: entries?,
             span: span_of(map.syntax()),
         }))
+    } else if let Some(param) = p.parameter() {
+        Ok(ast_c::Properties::Parameter(build_parameter_ref(param)?))
     } else {
         Err(internal(
             "unsupported properties shape",
@@ -1577,6 +1579,10 @@ fn build_string_literal(s: StringLiteral) -> Result<ast_c::StringLiteral> {
 }
 
 fn build_parameter(p: expressions::Parameter) -> Result<ast_c::Expression> {
+    build_parameter_ref(p).map(ast_c::Expression::Parameter)
+}
+
+fn build_parameter_ref(p: expressions::Parameter) -> Result<ast_c::Parameter> {
     let sp = span_of(p.syntax());
     let tok = p
         .name_token()
@@ -1586,13 +1592,13 @@ fn build_parameter(p: expressions::Parameter) -> Result<ast_c::Expression> {
         tok.text_range().end().into(),
     );
     let name_text = tok.text().to_string();
-    Ok(ast_c::Expression::Parameter(ast_c::Parameter {
+    Ok(ast_c::Parameter {
         name: ast_c::SymbolicName {
             name: name_text,
             span: name_span,
         },
         span: sp,
-    }))
+    })
 }
 
 fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression> {

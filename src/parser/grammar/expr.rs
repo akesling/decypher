@@ -790,19 +790,7 @@ fn parse_atom(p: &mut Parser) {
             p.expect(SyntaxKind::R_BRACE);
             p.builder.finish_node();
         }
-        SyntaxKind::DOLLAR => {
-            p.start_node(SyntaxKind::PARAMETER);
-            p.bump();
-            p.skip_trivia();
-            if p.at(SyntaxKind::IDENT)
-                || p.at(SyntaxKind::ESCAPED_IDENT)
-                || p.at(SyntaxKind::INTEGER)
-                || is_keyword_as_name(p)
-            {
-                p.bump();
-            }
-            p.builder.finish_node();
-        }
+        SyntaxKind::DOLLAR => parse_parameter(p),
         SyntaxKind::KW_CASE => {
             parse_case_expr(p);
         }
@@ -1223,23 +1211,8 @@ fn parse_node_pattern_for_atom(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
     }
-    if p.at(SyntaxKind::L_BRACE) {
-        p.start_node(SyntaxKind::PROPERTIES);
-        p.start_node(SyntaxKind::MAP_LITERAL);
-        p.bump();
-        p.skip_trivia();
-        if !p.at(SyntaxKind::R_BRACE) {
-            parse_map_entry(p);
-            p.skip_trivia();
-            while p.eat(SyntaxKind::COMMA) {
-                p.skip_trivia();
-                parse_map_entry(p);
-                p.skip_trivia();
-            }
-        }
-        p.expect(SyntaxKind::R_BRACE);
-        p.builder.finish_node();
-        p.builder.finish_node();
+    if p.at(SyntaxKind::L_BRACE) || p.at(SyntaxKind::DOLLAR) {
+        parse_properties(p);
         p.skip_trivia();
     }
     if p.at(SyntaxKind::KW_WHERE) {
@@ -2132,8 +2105,39 @@ fn parse_relationship_detail(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
     }
-    if p.at(SyntaxKind::L_BRACE) {
-        p.start_node(SyntaxKind::PROPERTIES);
+    if p.at(SyntaxKind::L_BRACE) || p.at(SyntaxKind::DOLLAR) {
+        parse_properties(p);
+        p.skip_trivia();
+    }
+    if p.at(SyntaxKind::KW_WHERE) {
+        p.start_node(SyntaxKind::WHERE_CLAUSE);
+        p.bump();
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
+    p.expect(SyntaxKind::R_BRACKET);
+    p.builder.finish_node();
+}
+
+/// The properties of a node or relationship pattern (openCypher 9,
+/// `oC_Properties`):
+///
+/// ```text
+/// Properties = MapLiteral | Parameter ;
+/// ```
+///
+/// A `PROPERTIES` node holding either a `MAP_LITERAL` or a `PARAMETER`.
+/// Whether a parameter is allowed in a given clause is not a matter of
+/// syntax here — openCypher allows it in `CREATE` and rejects it in
+/// `MATCH` and `MERGE` as `InvalidParameterUse`, a semantic error — so the
+/// parser accepts both forms everywhere and leaves that to the consumer.
+fn parse_properties(p: &mut Parser) {
+    p.start_node(SyntaxKind::PROPERTIES);
+    if p.at(SyntaxKind::DOLLAR) {
+        parse_parameter(p);
+    } else {
         p.start_node(SyntaxKind::MAP_LITERAL);
         p.bump();
         p.skip_trivia();
@@ -2148,18 +2152,24 @@ fn parse_relationship_detail(p: &mut Parser) {
         }
         p.expect(SyntaxKind::R_BRACE);
         p.builder.finish_node();
-        p.builder.finish_node();
-        p.skip_trivia();
     }
-    if p.at(SyntaxKind::KW_WHERE) {
-        p.start_node(SyntaxKind::WHERE_CLAUSE);
+    p.builder.finish_node();
+}
+
+/// `$name` / `$0`: a `PARAMETER` node.
+fn parse_parameter(p: &mut Parser) {
+    p.start_node(SyntaxKind::PARAMETER);
+    p.bump(); // $
+    p.skip_trivia();
+    if p.at(SyntaxKind::IDENT)
+        || p.at(SyntaxKind::ESCAPED_IDENT)
+        || p.at(SyntaxKind::INTEGER)
+        || is_keyword_as_name(p)
+    {
         p.bump();
-        p.skip_trivia();
-        expr_bp(p, Prec::MIN);
-        p.builder.finish_node();
-        p.skip_trivia();
+    } else {
+        p.error_here(&[Expected::Category(Cow::Borrowed("parameter name"))]);
     }
-    p.expect(SyntaxKind::R_BRACKET);
     p.builder.finish_node();
 }
 
@@ -2189,23 +2199,8 @@ fn parse_node_pattern(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
     }
-    if p.at(SyntaxKind::L_BRACE) {
-        p.start_node(SyntaxKind::PROPERTIES);
-        p.start_node(SyntaxKind::MAP_LITERAL);
-        p.bump();
-        p.skip_trivia();
-        if !p.at(SyntaxKind::R_BRACE) {
-            parse_map_entry(p);
-            p.skip_trivia();
-            while p.eat(SyntaxKind::COMMA) {
-                p.skip_trivia();
-                parse_map_entry(p);
-                p.skip_trivia();
-            }
-        }
-        p.expect(SyntaxKind::R_BRACE);
-        p.builder.finish_node();
-        p.builder.finish_node();
+    if p.at(SyntaxKind::L_BRACE) || p.at(SyntaxKind::DOLLAR) {
+        parse_properties(p);
         p.skip_trivia();
     }
     if p.at(SyntaxKind::KW_WHERE) {

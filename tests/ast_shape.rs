@@ -2535,6 +2535,130 @@ fn test_yield_where_round_trips() {
     check!(decypher::analyze("CALL test.labels() YIELD label AS l WHERE l <> 'B'").is_ok());
 }
 
+// ── A parameter as a pattern's properties ───────────────────────────────
+//
+// openCypher 9: `Properties = MapLiteral | Parameter`, in both a node
+// pattern and a relationship pattern. Whether a clause admits the
+// parameter form (`CREATE` does; `MATCH` and `MERGE` raise
+// `InvalidParameterUse`) is semantic, so the parser accepts it everywhere.
+
+/// Every node and relationship `Properties` of a query, in source order,
+/// as `(is_relationship, properties)`.
+fn pattern_properties(
+    query: &decypher::ast::Query,
+) -> Vec<(bool, decypher::ast::pattern::Properties)> {
+    use decypher::ast::pattern::{NodePattern, RelationshipDetail};
+    use decypher::ast::visit::{Visit, walk_node_pattern, walk_relationship_detail};
+
+    struct Collect(Vec<(bool, decypher::ast::pattern::Properties)>);
+    impl<'ast> Visit<'ast> for Collect {
+        fn visit_node_pattern(&mut self, node: &'ast NodePattern) {
+            if let Some(p) = &node.properties {
+                self.0.push((false, p.clone()));
+            }
+            walk_node_pattern(self, node);
+        }
+        fn visit_relationship_detail(&mut self, node: &'ast RelationshipDetail) {
+            if let Some(p) = &node.properties {
+                self.0.push((true, p.clone()));
+            }
+            walk_relationship_detail(self, node);
+        }
+    }
+    let mut c = Collect(Vec::new());
+    c.visit_query(query);
+    c.0
+}
+
+/// `$name` as a node's and a relationship's properties is a
+/// `Properties::Parameter` naming the parameter, in every clause that takes
+/// a pattern.
+///
+/// Unit: `parse()` / AST `Properties::Parameter`
+/// Precondition: `CREATE (n $props)`, `CREATE (a)-[:T $rel]->(b)`,
+/// `MATCH (n:L $p)-[r:T $q]->(m)`, `MERGE (n $param)`, and the pattern
+/// predicate `WHERE (n)-[:T $q]->()`.
+/// Expectation: each properties slot holds the parameter written there.
+#[test]
+fn test_parameter_as_pattern_properties() {
+    use decypher::ast::pattern::Properties;
+
+    for (query, expected) in [
+        ("CREATE (n $props) RETURN n;", vec![(false, "props")]),
+        ("CREATE (a)-[:T $rel]->(b);", vec![(true, "rel")]),
+        (
+            "MATCH (n:L $p)-[r:T $q]->(m) RETURN n;",
+            vec![(false, "p"), (true, "q")],
+        ),
+        ("MERGE (n $param) RETURN n;", vec![(false, "param")]),
+        (
+            "MATCH (n) WHERE (n)-[:T $q]->() RETURN n;",
+            vec![(true, "q")],
+        ),
+        ("CREATE (n $0);", vec![(false, "0")]),
+    ] {
+        let parsed = parse(query).unwrap();
+        let got: Vec<(bool, String)> = pattern_properties(&parsed)
+            .into_iter()
+            .map(|(rel, p)| match p {
+                Properties::Parameter(param) => (rel, param.name.name),
+                other => panic!("{query}: expected a parameter, got {other:?}"),
+            })
+            .collect();
+        let expected: Vec<(bool, String)> = expected
+            .into_iter()
+            .map(|(rel, name)| (rel, name.to_string()))
+            .collect();
+        check!(got == expected, "{query}");
+    }
+}
+
+/// The map-literal form is unchanged beside the parameter form, and a `$`
+/// with no name after it is a syntax error, not an internal one.
+///
+/// Unit: `parse()` / AST `Properties::Map`, error path
+/// Precondition: `CREATE (n {a: 1})-[:T {b: 2}]->(m)`; `CREATE (n $)`.
+/// Expectation: two `Properties::Map`; the bare `$` is rejected.
+#[test]
+fn test_map_properties_unaffected_and_bare_dollar_rejected() {
+    use decypher::ast::pattern::Properties;
+
+    let parsed = parse("CREATE (n {a: 1})-[:T {b: 2}]->(m);").unwrap();
+    let props = pattern_properties(&parsed);
+    check!(props.len() == 2);
+    check!(
+        props
+            .iter()
+            .all(|(_, p)| matches!(p, Properties::Map(m) if m.entries.len() == 1))
+    );
+
+    for query in ["CREATE (n $) RETURN n", "MATCH ()-[r $]->() RETURN r"] {
+        match parse(query) {
+            Ok(_) => panic!("{query}: parsed"),
+            Err(e) => {
+                check!(!e.to_string().contains("internal"), "{query}: {e}");
+            }
+        }
+    }
+}
+
+/// The parameter form survives serialisation.
+///
+/// Unit: `ToCypher::display` / `parse`
+/// Precondition: `MATCH (n:L $p)-[r:T $q]->(m) RETURN n;`.
+/// Expectation: `display()` reproduces the query and the re-parsed AST
+/// equals the original.
+#[test]
+fn test_parameter_properties_round_trip() {
+    use decypher::ast::ToCypher;
+
+    let source = "MATCH (n:L $p)-[r:T $q]->(m) RETURN n;";
+    let query = parse(source).unwrap();
+    let emitted = query.display().to_string();
+    check!(emitted == source, "emitted: {emitted}");
+    check!(parse(&emitted).unwrap() == query);
+}
+
 // ── reduce() ────────────────────────────────────────────────────────────
 //
 // openCypher's `<reduce expression>`:
