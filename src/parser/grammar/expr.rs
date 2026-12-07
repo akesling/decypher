@@ -480,13 +480,11 @@ fn parse_relationship_quantifier(p: &mut Parser) {
 fn parse_subquery_body(p: &mut Parser) {
     let mut saw_clause = false;
     while !p.at(SyntaxKind::R_BRACE) && p.current_len() > 0 {
-        if is_clause_start_for_subquery(p) {
+        if p.is_clause_start() {
             parse_clause(p);
             saw_clause = true;
         } else {
-            p.start_node(SyntaxKind::ERROR);
-            p.bump();
-            p.builder.finish_node();
+            p.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
         }
         p.skip_trivia();
     }
@@ -686,12 +684,10 @@ fn parse_atom(p: &mut Parser) {
                 p.bump(); // {
                 p.skip_trivia();
                 while !p.at(SyntaxKind::R_BRACE) && p.current_len() > 0 {
-                    if is_clause_start_for_subquery(p) {
+                    if p.is_clause_start() {
                         parse_clause(p);
                     } else {
-                        p.start_node(SyntaxKind::ERROR);
-                        p.bump();
-                        p.builder.finish_node();
+                        p.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
                     }
                     p.skip_trivia();
                 }
@@ -841,15 +837,13 @@ fn parse_atom(p: &mut Parser) {
                 p.bump(); // {
                 p.skip_trivia();
                 // Try RegularQuery first (clauses like MATCH, RETURN, etc.)
-                if is_clause_start_for_exists(p) {
+                if p.is_clause_start() {
                     // It's a RegularQuery body
                     while !p.at(SyntaxKind::R_BRACE) && p.current_len() > 0 {
-                        if is_clause_start_for_subquery(p) {
+                        if p.is_clause_start() {
                             parse_clause(p);
                         } else {
-                            p.start_node(SyntaxKind::ERROR);
-                            p.bump();
-                            p.builder.finish_node();
+                            p.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
                         }
                         p.skip_trivia();
                     }
@@ -1489,26 +1483,6 @@ fn parse_binding_variable(p: &mut Parser) {
     } else {
         p.expect_one_of(&[Expected::Category(Cow::Borrowed("variable"))]);
     }
-}
-
-fn is_clause_start_for_exists(p: &Parser) -> bool {
-    matches!(
-        p.current_kind(),
-        SyntaxKind::KW_MATCH
-            | SyntaxKind::KW_RETURN
-            | SyntaxKind::KW_WITH
-            | SyntaxKind::KW_UNWIND
-            | SyntaxKind::KW_CREATE
-            | SyntaxKind::KW_MERGE
-            | SyntaxKind::KW_DELETE
-            | SyntaxKind::KW_SET
-            | SyntaxKind::KW_REMOVE
-            | SyntaxKind::KW_CALL
-            | SyntaxKind::KW_FOREACH
-            | SyntaxKind::KW_OPTIONAL
-            | SyntaxKind::KW_DETACH
-            | SyntaxKind::KW_YIELD
-    )
 }
 
 fn parse_map_entry(p: &mut Parser) {
@@ -2430,8 +2404,7 @@ fn parse_procedure_name(p: &mut Parser) {
         if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
             p.bump();
         } else {
-            p.start_node(SyntaxKind::ERROR);
-            p.builder.finish_node();
+            p.expect_one_of(&[Expected::Category(Cow::Borrowed("procedure name"))]);
         }
         p.builder.finish_node();
         p.skip_trivia();
@@ -2584,7 +2557,7 @@ fn parse_regular_query_body(p: &mut Parser) {
             // Handled by outer loop
             break;
         }
-        if is_clause_start_for_subquery(p) {
+        if p.is_clause_start() {
             has_clauses = true;
             parse_clause(p);
         } else if p.at(SyntaxKind::KW_YIELD) {
@@ -2594,9 +2567,7 @@ fn parse_regular_query_body(p: &mut Parser) {
             parse_yield_items(p);
             p.builder.finish_node();
         } else {
-            p.start_node(SyntaxKind::ERROR);
-            p.bump();
-            p.builder.finish_node();
+            p.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
         }
         p.skip_trivia();
     }
@@ -2613,26 +2584,6 @@ fn parse_regular_query_body(p: &mut Parser) {
         p.skip_trivia();
     }
     let _ = has_clauses;
-}
-
-fn is_clause_start_for_subquery(p: &Parser) -> bool {
-    matches!(
-        p.current_kind(),
-        SyntaxKind::KW_MATCH
-            | SyntaxKind::KW_RETURN
-            | SyntaxKind::KW_WITH
-            | SyntaxKind::KW_UNWIND
-            | SyntaxKind::KW_CREATE
-            | SyntaxKind::KW_MERGE
-            | SyntaxKind::KW_DELETE
-            | SyntaxKind::KW_SET
-            | SyntaxKind::KW_REMOVE
-            | SyntaxKind::KW_CALL
-            | SyntaxKind::KW_FOREACH
-            | SyntaxKind::KW_OPTIONAL
-            | SyntaxKind::KW_DETACH
-            | SyntaxKind::KW_YIELD
-    )
 }
 
 // ── Schema commands ─────────────────────────────────────────────
@@ -3020,10 +2971,12 @@ fn parse_drop_clause(p: &mut Parser) {
         Some(SyntaxKind::KW_CONSTRAINT) => parse_drop_constraint(p),
         Some(SyntaxKind::KW_DATABASE) | Some(SyntaxKind::KW_DATABASES) => parse_drop_database(p),
         _ => {
-            // Unknown DROP - eat it
-            p.start_node(SyntaxKind::ERROR);
-            p.bump();
-            p.builder.finish_node();
+            // Unknown DROP - report it and eat it
+            p.error_token(&[
+                Expected::Category(Cow::Borrowed("`DROP INDEX`")),
+                Expected::Category(Cow::Borrowed("`DROP CONSTRAINT`")),
+                Expected::Category(Cow::Borrowed("`DROP DATABASE`")),
+            ]);
         }
     }
 }

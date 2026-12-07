@@ -51,6 +51,34 @@ pub fn parse(input: &str) -> Parse {
     p.finish()
 }
 
+/// The keywords that open a clause: exactly those
+/// [`grammar::expr::parse_clause`] dispatches on. Every place that asks
+/// whether a clause starts here — the top of a query, and the body of a
+/// `CALL { … }`, `EXISTS { … }`, `COLLECT { … }` or `COUNT { … }` subquery —
+/// asks this one list, so a clause the grammar accepts in one is never
+/// turned into error nodes in another.
+pub(crate) const CLAUSE_KEYWORDS: &[SyntaxKind] = &[
+    SyntaxKind::KW_MATCH,
+    SyntaxKind::KW_OPTIONAL,
+    SyntaxKind::KW_RETURN,
+    SyntaxKind::KW_WITH,
+    SyntaxKind::KW_UNWIND,
+    SyntaxKind::KW_CREATE,
+    SyntaxKind::KW_MERGE,
+    SyntaxKind::KW_DELETE,
+    SyntaxKind::KW_DETACH,
+    SyntaxKind::KW_SET,
+    SyntaxKind::KW_REMOVE,
+    SyntaxKind::KW_FOREACH,
+    SyntaxKind::KW_CALL,
+    SyntaxKind::KW_YIELD,
+    SyntaxKind::KW_DROP,
+    SyntaxKind::KW_SHOW,
+    SyntaxKind::KW_USE,
+    SyntaxKind::KW_LOAD,
+    SyntaxKind::KW_FINISH,
+];
+
 pub(crate) struct Parser<'a> {
     /// The complete input text, kept for token slicing and diagnostic messages.
     input: &'a str,
@@ -205,10 +233,7 @@ impl<'a> Parser<'a> {
                 grammar::expr::parse_clause(self);
             } else {
                 // Unexpected token — emit diagnostic then eat it for recovery
-                self.error_here(&[Expected::Category(Cow::Borrowed("clause"))]);
-                self.start_node(SyntaxKind::ERROR);
-                self.bump();
-                self.builder.finish_node();
+                self.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
             }
         }
 
@@ -224,30 +249,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Returns true if the current token starts a clause.
-    fn is_clause_start(&self) -> bool {
-        matches!(
-            self.current_kind,
-            SyntaxKind::KW_MATCH
-                | SyntaxKind::KW_RETURN
-                | SyntaxKind::KW_WITH
-                | SyntaxKind::KW_UNWIND
-                | SyntaxKind::KW_CREATE
-                | SyntaxKind::KW_MERGE
-                | SyntaxKind::KW_DELETE
-                | SyntaxKind::KW_SET
-                | SyntaxKind::KW_REMOVE
-                | SyntaxKind::KW_CALL
-                | SyntaxKind::KW_FOREACH
-                | SyntaxKind::KW_OPTIONAL
-                | SyntaxKind::KW_DETACH
-                | SyntaxKind::KW_YIELD
-                | SyntaxKind::KW_SHOW
-                | SyntaxKind::KW_USE
-                | SyntaxKind::KW_DROP
-                | SyntaxKind::KW_LOAD
-                | SyntaxKind::KW_FINISH
-        )
+    /// Returns true if the current token starts a clause: one of
+    /// [`CLAUSE_KEYWORDS`], at the top of a query or of a subquery body
+    /// alike.
+    pub(crate) fn is_clause_start(&self) -> bool {
+        CLAUSE_KEYWORDS.contains(&self.current_kind)
     }
 
     /// Returns the current token kind.
@@ -306,6 +312,16 @@ impl<'a> Parser<'a> {
     pub(crate) fn expect_one_of(&mut self, expected: &[Expected]) {
         self.error_here(expected);
         self.start_node(SyntaxKind::ERROR);
+        self.builder.finish_node();
+    }
+
+    /// Report the current token as unexpected (wanting one of `expected`)
+    /// and consume it inside an `ERROR` node, to recover. Every `ERROR`
+    /// node the grammar builds comes with a diagnostic.
+    pub(crate) fn error_token(&mut self, expected: &[Expected]) {
+        self.error_here(expected);
+        self.start_node(SyntaxKind::ERROR);
+        self.bump();
         self.builder.finish_node();
     }
 
@@ -583,14 +599,60 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn finish(self) -> Parse {
+    pub(crate) fn finish(mut self) -> Parse {
         let green = self.builder.finish();
         let tree = SyntaxNode::new_root(green);
+        report_silent_errors(&tree, self.input, &mut self.errors);
         Parse {
             tree,
             errors: self.errors,
             source: None,
         }
+    }
+}
+
+/// Give every `ERROR` element of `tree` a diagnostic: an `ERROR` node or
+/// token (a character the lexer does not know) whose start no diagnostic's
+/// span covers gets one at it, so an input that builds an error never
+/// parses silently. The grammar reports its own errors as it recovers;
+/// this catches any recovery path, present or future, that does not.
+/// Each added diagnostic goes before the first one that starts after it,
+/// keeping the rest in the order they were reported.
+fn report_silent_errors(tree: &SyntaxNode, input: &str, errors: &mut Vec<CypherError>) {
+    for element in tree.descendants_with_tokens() {
+        if element.kind() != SyntaxKind::ERROR {
+            continue;
+        }
+        let range = element.text_range();
+        let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+        if errors
+            .iter()
+            .any(|e| e.span.start <= start && start <= e.span.end)
+        {
+            continue;
+        }
+        let found = if end > start {
+            input[start..end].to_string()
+        } else {
+            String::from("<end of input>")
+        };
+        let at = errors
+            .iter()
+            .position(|e| e.span.start > start)
+            .unwrap_or(errors.len());
+        errors.insert(
+            at,
+            CypherError {
+                kind: ErrorKind::UnexpectedToken {
+                    expected: vec![Expected::Category(Cow::Borrowed("valid token"))],
+                    found,
+                },
+                span: Span::new(start, end),
+                source_label: None,
+                notes: Vec::new(),
+                source: None,
+            },
+        );
     }
 }
 
