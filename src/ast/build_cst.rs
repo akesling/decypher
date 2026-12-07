@@ -126,36 +126,29 @@ fn build_statement(stmt: Statement) -> Result<Vec<ast_c::QueryBody>> {
 }
 
 fn build_regular_query(clauses: &[Clause], unions: &[Union]) -> Result<ast_c::RegularQuery> {
-    let single_query = build_single_query_from_clauses(clauses.to_vec())?;
-    let mut result_unions = Vec::new();
-    push_unions(unions.iter().cloned(), &mut result_unions)?;
     Ok(ast_c::RegularQuery {
-        single_query,
-        unions: result_unions,
+        single_query: build_single_query_from_clauses(clauses.to_vec())?,
+        unions: build_unions(unions.iter().cloned(), build_single_query_from_clauses)?,
     })
 }
 
-/// Append each `UNION` part to `out`, in query order. Inside `CALL { … }`
-/// the parser nests the chain — each `UNION` node holds its own part's
-/// clauses and the `UNION` that follows it — so `A UNION B UNION ALL C`
-/// is `A`, then `UNION(B, UNION ALL(C))`; every node's part comes before
-/// its nested ones, each with its own `ALL`.
-fn push_unions(unions: impl Iterator<Item = Union>, out: &mut Vec<ast_c::Union>) -> Result<()> {
-    // Depth-first, preorder, without recursion: a chain is as deep as it
-    // is long.
-    let mut pending: Vec<Union> = unions.collect();
-    pending.reverse();
-    while let Some(union_node) = pending.pop() {
-        out.push(ast_c::Union {
-            all: union_node.all_token().is_some(),
-            single_query: build_single_query_from_clauses(union_node.clauses().collect())?,
-            span: span_of(union_node.syntax()),
-        });
-        let mut inner: Vec<Union> = union_node.inner_unions().collect();
-        inner.reverse();
-        pending.extend(inner);
-    }
-    Ok(())
+/// Each `UNION` part, in query order, with its own `ALL`. The parser lays
+/// the parts out as sibling `UNION` nodes, at the top level and inside a
+/// subquery body alike; `part` builds one part's single query from its
+/// clauses.
+fn build_unions(
+    unions: impl Iterator<Item = Union>,
+    part: fn(Vec<Clause>) -> Result<ast_c::SingleQuery>,
+) -> Result<Vec<ast_c::Union>> {
+    unions
+        .map(|union_node| {
+            Ok(ast_c::Union {
+                all: union_node.all_token().is_some(),
+                single_query: part(union_node.clauses().collect())?,
+                span: span_of(union_node.syntax()),
+            })
+        })
+        .collect()
 }
 
 fn build_single_query_from_clauses(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
@@ -1958,28 +1951,10 @@ fn build_regular_query_from_syntax(
             span_of(node),
         ));
     }
-    if unions.is_empty() {
-        Ok(ast_c::RegularQuery {
-            single_query: build_subquery_single_query_from_clauses(clauses)?,
-            unions: Vec::new(),
-        })
-    } else {
-        let single_query = build_subquery_single_query_from_clauses(clauses)?;
-        let mut result_unions = Vec::new();
-        for union_node in unions {
-            let all = union_node.all_token().is_some();
-            let union_clauses: Vec<_> = union_node.clauses().collect();
-            result_unions.push(ast_c::Union {
-                all,
-                single_query: build_subquery_single_query_from_clauses(union_clauses)?,
-                span: span_of(union_node.syntax()),
-            });
-        }
-        Ok(ast_c::RegularQuery {
-            single_query,
-            unions: result_unions,
-        })
-    }
+    Ok(ast_c::RegularQuery {
+        single_query: build_subquery_single_query_from_clauses(clauses)?,
+        unions: build_unions(unions.into_iter(), build_subquery_single_query_from_clauses)?,
+    })
 }
 
 fn build_subquery_single_query_from_clauses(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {

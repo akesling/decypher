@@ -244,7 +244,12 @@ fn every_union_part_of_a_call_body_reaches_the_ast() {
     let ReadingClause::CallSubquery(call) = &part.reading_clauses[0] else {
         panic!("a CALL subquery: {part:?}");
     };
-    let body = &call.query;
+    assert_four_union_parts(&call.query);
+}
+
+/// `body` is the four-part chain `1 UNION 2 UNION ALL 3 UNION 4`: every part
+/// in order, each with its own `ALL`.
+fn assert_four_union_parts(body: &decypher::ast::query::RegularQuery) {
     assert!(format!("{:?}", body.single_query).contains("Integer(1)"));
     let parts: Vec<(bool, String)> = body
         .unions
@@ -263,5 +268,95 @@ fn every_union_part_of_a_call_body_reaches_the_ast() {
                 parts[i].1
             );
         }
+    }
+}
+
+/// The subquery expression `RETURN <expr> AS e` projects.
+fn returned_expression(query: &str) -> decypher::ast::expr::Expression {
+    use decypher::ast::query::{QueryBody, SinglePartBody, SingleQueryKind};
+    let query = decypher::parse(query).unwrap_or_else(|e| panic!("{query}: {e:?}"));
+    let QueryBody::SingleQuery(single) = &query.statements[0] else {
+        panic!("a single query: {query:?}");
+    };
+    let SingleQueryKind::SinglePart(part) = &single.kind else {
+        panic!("a single-part query: {single:?}");
+    };
+    let SinglePartBody::Return(ret) = &part.body else {
+        panic!("a RETURN: {part:?}");
+    };
+    ret.items[0].expression.clone()
+}
+
+const FOUR_PARTS: &str =
+    "RETURN 1 AS v UNION RETURN 2 AS v UNION ALL RETURN 3 AS v UNION RETURN 4 AS v";
+
+/// `EXISTS`, `COUNT` and `COLLECT` subqueries take a full query, `UNION`
+/// included (Cypher Manual, "EXISTS subqueries", "COUNT subqueries",
+/// "COLLECT subqueries"), and every part reaches the AST.
+#[test]
+fn every_union_part_of_a_subquery_expression_reaches_the_ast() {
+    use decypher::ast::expr::{ExistsInner, Expression};
+    match returned_expression(&format!("RETURN EXISTS {{ {FOUR_PARTS} }} AS e")) {
+        Expression::Exists(exists) => match *exists.inner {
+            ExistsInner::RegularQuery(query) => assert_four_union_parts(&query),
+            other => panic!("a query body: {other:?}"),
+        },
+        other => panic!("an EXISTS subquery: {other:?}"),
+    }
+    match returned_expression(&format!("RETURN COUNT {{ {FOUR_PARTS} }} AS e")) {
+        Expression::CountSubquery(count) => assert_four_union_parts(&count.query),
+        other => panic!("a COUNT subquery: {other:?}"),
+    }
+    match returned_expression(&format!("RETURN COLLECT {{ {FOUR_PARTS} }} AS e")) {
+        Expression::CollectSubquery(collect) => assert_four_union_parts(&collect.query),
+        other => panic!("a COLLECT subquery: {other:?}"),
+    }
+}
+
+/// A `UNION` with no part after it, or before it, is a diagnosed error in
+/// every subquery body.
+#[test]
+fn an_empty_union_part_is_a_syntax_error() {
+    for body in [
+        "RETURN 1 AS v UNION",
+        "UNION RETURN 1 AS v",
+        "RETURN 1 AS v UNION ALL UNION RETURN 2 AS v",
+    ] {
+        for query in [
+            format!("CALL {{ {body} }} RETURN v"),
+            format!("RETURN EXISTS {{ {body} }} AS e"),
+            format!("RETURN COUNT {{ {body} }} AS e"),
+            format!("RETURN COLLECT {{ {body} }} AS e"),
+        ] {
+            assert!(!parse(&query).errors.is_empty(), "{query}");
+            assert!(decypher::parse(&query).is_err(), "{query}");
+            assert_no_silent_error(&query);
+        }
+    }
+}
+
+/// A `UNION` chain of any length parses, and its tree stays shallow: the
+/// parts are sibling `UNION` nodes (a nested chain used to overflow the
+/// stack, in the parser and in the tree's drop, a few thousand parts in).
+#[test]
+fn a_long_union_chain_in_a_subquery_parses() {
+    let chain = vec!["RETURN 1 AS v"; 50_000].join(" UNION ALL ");
+    for query in [
+        format!("CALL {{ {chain} }} RETURN v"),
+        format!("RETURN COUNT {{ {chain} }} AS e"),
+    ] {
+        let parsed = parse(&query);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors.first());
+        let unions = parsed
+            .tree
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::UNION)
+            .collect::<Vec<_>>();
+        assert_eq!(unions.len(), 49_999);
+        assert!(
+            unions
+                .iter()
+                .all(|u| u.children().all(|child| child.kind() != SyntaxKind::UNION))
+        );
     }
 }

@@ -477,25 +477,6 @@ fn parse_relationship_quantifier(p: &mut Parser) {
     p.builder.finish_node();
 }
 
-fn parse_subquery_body(p: &mut Parser) {
-    let mut saw_clause = false;
-    while !p.at(SyntaxKind::R_BRACE) && p.current_len() > 0 {
-        if p.is_clause_start() {
-            parse_clause(p);
-            saw_clause = true;
-        } else {
-            p.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
-        }
-        p.skip_trivia();
-    }
-    if !saw_clause {
-        p.error_here_with_help(
-            &[Expected::Category(Cow::Borrowed("subquery clause"))],
-            "subquery bodies usually start with clauses like `MATCH`, `WITH`, `CALL`, or `RETURN`",
-        );
-    }
-}
-
 /// Check if this looks like `count(*)` or `count(DISTINCT *)` —
 /// only then do we use the specialized count-star parsing.
 fn is_count_star(p: &Parser) -> bool {
@@ -568,7 +549,7 @@ fn parse_atom(p: &mut Parser) {
             p.skip_trivia();
             p.bump(); // {
             p.skip_trivia();
-            parse_subquery_body(p);
+            parse_regular_query_body(p);
             p.expect(SyntaxKind::R_BRACE);
             p.builder.finish_node();
         }
@@ -580,7 +561,7 @@ fn parse_atom(p: &mut Parser) {
             p.skip_trivia();
             p.bump(); // {
             p.skip_trivia();
-            parse_subquery_body(p);
+            parse_regular_query_body(p);
             p.expect(SyntaxKind::R_BRACE);
             p.builder.finish_node();
         }
@@ -674,26 +655,10 @@ fn parse_atom(p: &mut Parser) {
                 return;
             }
             // Consume identifier first
-            // Check if next is L_BRACE (map projection or collect subquery) or L_PAREN (function call)
+            // Check if next is L_BRACE (map projection) or L_PAREN (function call);
+            // `COLLECT {` is a COLLECT subquery, parsed by the arm above.
             let next = p.peek_next_non_trivia();
-            if next == Some(SyntaxKind::L_BRACE) && is_collect_keyword(p) {
-                // COLLECT { subquery } expression
-                p.start_node(SyntaxKind::EXISTS_SUBQUERY);
-                p.bump(); // COLLECT
-                p.skip_trivia();
-                p.bump(); // {
-                p.skip_trivia();
-                while !p.at(SyntaxKind::R_BRACE) && p.current_len() > 0 {
-                    if p.is_clause_start() {
-                        parse_clause(p);
-                    } else {
-                        p.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
-                    }
-                    p.skip_trivia();
-                }
-                p.expect(SyntaxKind::R_BRACE);
-                p.builder.finish_node();
-            } else if next == Some(SyntaxKind::L_BRACE) {
+            if next == Some(SyntaxKind::L_BRACE) {
                 // MapProjection: var { ... }
                 let checkpoint = p.checkpoint();
                 p.start_node_at(checkpoint, SyntaxKind::MAP_PROJECTION);
@@ -838,15 +803,7 @@ fn parse_atom(p: &mut Parser) {
                 p.skip_trivia();
                 // Try RegularQuery first (clauses like MATCH, RETURN, etc.)
                 if p.is_clause_start() {
-                    // It's a RegularQuery body
-                    while !p.at(SyntaxKind::R_BRACE) && p.current_len() > 0 {
-                        if p.is_clause_start() {
-                            parse_clause(p);
-                        } else {
-                            p.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
-                        }
-                        p.skip_trivia();
-                    }
+                    parse_regular_query_body(p);
                 } else {
                     // `Pattern [Where]` (openCypher 9, `oC_ExistentialSubquery`),
                     // where `Pattern = PatternPart {',' PatternPart}`: the
@@ -2543,47 +2500,57 @@ fn parse_call_subquery(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// The body of a `CALL { … }`, `EXISTS { … }`, `COUNT { … }` or
+/// `COLLECT { … }` subquery: a RegularQuery, `SingleQuery ( UNION [ALL]
+/// SingleQuery )*` (Cypher Manual, "CALL subqueries", "EXISTS subqueries",
+/// "COUNT subqueries", "COLLECT subqueries": each takes a full query,
+/// `UNION` included), up to the closing brace.
+///
+/// Laid out as a top-level statement is: the first part's clauses, then one
+/// `UNION` node per further part — siblings, each holding its keyword, its
+/// `ALL` and its part's clauses — so the tree is as deep for a chain of a
+/// thousand parts as for two.
 fn parse_regular_query_body(p: &mut Parser) {
-    // Parse a RegularQuery: SinglePartQuery ( UNION SinglePartQuery )*
-    // A SinglePartQuery is: ReadingClause* UpdatingClause?
-    // Simplified: parse clauses until UNION or } or end
-    let mut has_clauses = false;
+    parse_query_part(p);
+    while p.at(SyntaxKind::KW_UNION) {
+        p.start_node(SyntaxKind::UNION);
+        p.bump();
+        p.skip_trivia();
+        p.eat(SyntaxKind::KW_ALL);
+        parse_query_part(p);
+        p.builder.finish_node();
+    }
+    p.skip_trivia();
+}
+
+/// One part of a subquery body: clauses up to a `UNION`, the closing
+/// brace, or the end of input. A part with no clause is a diagnosed error.
+fn parse_query_part(p: &mut Parser) {
+    let mut saw_clause = false;
     loop {
         p.skip_trivia();
-        if p.at(SyntaxKind::R_BRACE) || p.current_len() == 0 {
-            break;
-        }
-        if p.at(SyntaxKind::KW_UNION) {
-            // Handled by outer loop
+        if p.at(SyntaxKind::R_BRACE) || p.current_len() == 0 || p.at(SyntaxKind::KW_UNION) {
             break;
         }
         if p.is_clause_start() {
-            has_clauses = true;
+            saw_clause = true;
             parse_clause(p);
         } else if p.at(SyntaxKind::KW_YIELD) {
             // YIELD can appear in subquery context
-            has_clauses = true;
+            saw_clause = true;
             p.start_node(SyntaxKind::IN_QUERY_CALL);
             parse_yield_items(p);
             p.builder.finish_node();
         } else {
             p.error_token(&[Expected::Category(Cow::Borrowed("clause"))]);
         }
-        p.skip_trivia();
     }
-    // Handle UNION chains
-    while p.at(SyntaxKind::KW_UNION) {
-        p.start_node(SyntaxKind::UNION);
-        p.bump();
-        p.skip_trivia();
-        p.eat(SyntaxKind::KW_ALL);
-        p.skip_trivia();
-        // Parse next query body
-        parse_regular_query_body(p);
-        p.builder.finish_node();
-        p.skip_trivia();
+    if !saw_clause {
+        p.error_here_with_help(
+            &[Expected::Category(Cow::Borrowed("subquery clause"))],
+            "subquery bodies usually start with clauses like `MATCH`, `WITH`, `CALL`, or `RETURN`",
+        );
     }
-    let _ = has_clauses;
 }
 
 // ── Schema commands ─────────────────────────────────────────────
