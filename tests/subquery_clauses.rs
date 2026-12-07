@@ -224,3 +224,44 @@ fn every_error_node_carries_a_diagnostic() {
         }
     }
 }
+
+/// Every part of a `UNION` chain inside `CALL { … }` reaches the AST, in
+/// order, each with its own `ALL`.
+#[test]
+fn every_union_part_of_a_call_body_reaches_the_ast() {
+    use decypher::ast::query::{QueryBody, ReadingClause, SingleQueryKind};
+    let query = decypher::parse(
+        "CALL { RETURN 1 AS v UNION RETURN 2 AS v UNION ALL RETURN 3 AS v UNION RETURN 4 AS v } \
+         RETURN v",
+    )
+    .expect("parses");
+    let QueryBody::SingleQuery(single) = &query.statements[0] else {
+        panic!("a single query: {query:?}");
+    };
+    let SingleQueryKind::SinglePart(part) = &single.kind else {
+        panic!("a single-part query: {single:?}");
+    };
+    let ReadingClause::CallSubquery(call) = &part.reading_clauses[0] else {
+        panic!("a CALL subquery: {part:?}");
+    };
+    let body = &call.query;
+    assert!(format!("{:?}", body.single_query).contains("Integer(1)"));
+    let parts: Vec<(bool, String)> = body
+        .unions
+        .iter()
+        .map(|u| (u.all, format!("{:?}", u.single_query)))
+        .collect();
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    for (i, (all, n)) in [(false, 2), (true, 3), (false, 4)].into_iter().enumerate() {
+        assert_eq!(parts[i].0, all, "part {}", i + 1);
+        for other in [2, 3, 4] {
+            assert_eq!(
+                parts[i].1.contains(&format!("Integer({other})")),
+                other == n,
+                "part {}: {}",
+                i + 1,
+                parts[i].1
+            );
+        }
+    }
+}
