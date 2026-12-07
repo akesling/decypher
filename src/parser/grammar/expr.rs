@@ -854,17 +854,11 @@ fn parse_atom(p: &mut Parser) {
                         p.skip_trivia();
                     }
                 } else {
-                    // Pattern (WHERE)?
-                    parse_node_pattern_for_atom(p);
-                    p.skip_trivia();
-                    while is_relationship_chain_start(p) {
-                        p.start_node(SyntaxKind::PATTERN_ELEMENT_CHAIN);
-                        parse_relationship_pattern(p);
-                        p.skip_trivia();
-                        parse_node_pattern_for_atom(p);
-                        p.builder.finish_node();
-                        p.skip_trivia();
-                    }
+                    // `Pattern [Where]` (openCypher 9, `oC_ExistentialSubquery`),
+                    // where `Pattern = PatternPart {',' PatternPart}`: the
+                    // same comma-separated pattern list a MATCH takes, path
+                    // variables included.
+                    parse_pattern(p);
                     p.skip_trivia();
                     if p.at(SyntaxKind::KW_WHERE) {
                         p.start_node(SyntaxKind::WHERE_CLAUSE);

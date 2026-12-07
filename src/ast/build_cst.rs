@@ -1869,6 +1869,28 @@ fn build_exists_subquery(es: ExistsSubquery) -> Result<ast_c::Expression> {
         )));
     }
 
+    let where_clause = es
+        .where_clause()
+        .and_then(|w| w.expr())
+        .map(build_expression)
+        .transpose()?;
+
+    // `EXISTS { p1, p2 [WHERE …] }`: the comma-separated pattern list,
+    // parsed as a MATCH pattern is.
+    if let Some(pattern) = es.syntax().children().find_map(Pattern::cast) {
+        return Ok(ast_c::Expression::Exists(Box::new(
+            ast_c::ExistsExpression {
+                inner: Box::new(ast_c::ExistsInner::Pattern(
+                    build_pattern(pattern)?,
+                    where_clause.map(Box::new),
+                )),
+                span: sp,
+            },
+        )));
+    }
+
+    // `EXISTS( (a)-->(b) [WHERE …] )`: one path, its node and chains laid
+    // out flat under the EXISTS node.
     let mut parts = Vec::new();
     if let Some(node) = es.syntax().children().find_map(NodePattern::cast) {
         let mut text_children: Vec<rowan::SyntaxNode<crate::syntax::CypherLang>> =
@@ -1895,11 +1917,6 @@ fn build_exists_subquery(es: ExistsSubquery) -> Result<ast_c::Expression> {
             span: sp,
         });
     }
-    let where_clause = es
-        .where_clause()
-        .and_then(|w| w.expr())
-        .map(build_expression)
-        .transpose()?;
     Ok(ast_c::Expression::Exists(Box::new(
         ast_c::ExistsExpression {
             inner: Box::new(ast_c::ExistsInner::Pattern(

@@ -1456,11 +1456,14 @@ impl AstNode for ExistsSubquery {
 }
 
 impl ExistsSubquery {
+    /// The pattern of the pattern form: a `PATTERN` for `EXISTS { … }`, the
+    /// first node or chain of the single path for the `EXISTS( … )` form.
     pub fn pattern(&self) -> Option<SyntaxNode> {
         self.0.children().find(|n| {
             matches!(
                 n.kind(),
-                SyntaxKind::NODE_PATTERN
+                SyntaxKind::PATTERN
+                    | SyntaxKind::NODE_PATTERN
                     | SyntaxKind::RELATIONSHIPS_PATTERN
                     | SyntaxKind::PATTERN_ELEMENT_CHAIN
             )

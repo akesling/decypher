@@ -1427,6 +1427,80 @@ fn test_exists_pattern_with_where_preserved() {
     }
 }
 
+/// `EXISTS { p1, p2 [WHERE …] }` takes openCypher's whole `Pattern`
+/// (`PatternPart {',' PatternPart}`), as a MATCH does: every part is kept,
+/// in order, with the WHERE.
+///
+/// Unit: `parse()` / AST `ExistsInner::Pattern`
+/// Precondition: `MATCH (a) WHERE EXISTS { (a)-[:R]->(b), (b)-[:S]->(c) WHERE c.x = 1 } RETURN a;`.
+/// Expectation: `Pattern` with two parts — `(a)-[:R]->(b)` then
+/// `(b)-[:S]->(c)` — and `Some` predicate.
+#[test]
+fn test_exists_pattern_list_keeps_every_part() {
+    use decypher::ast::expr::{ExistsInner, Expression};
+    use decypher::ast::pattern::PatternElement;
+
+    let query =
+        parse("MATCH (a) WHERE EXISTS { (a)-[:R]->(b), (b)-[:S]->(c) WHERE c.x = 1 } RETURN a;")
+            .unwrap();
+    match match_where_clause(&query) {
+        Expression::Exists(e) => match e.inner.as_ref() {
+            ExistsInner::Pattern(p, where_clause) => {
+                check!(p.parts.len() == 2);
+                let ends: Vec<(&str, &str, &str)> = p
+                    .parts
+                    .iter()
+                    .map(|part| match &part.anonymous.element {
+                        PatternElement::Path { start, chains } => {
+                            check!(chains.len() == 1);
+                            (
+                                start.variable.as_ref().unwrap().name.name.as_str(),
+                                chain_type(&chains[0]),
+                                chain_end(&chains[0]),
+                            )
+                        }
+                        other => panic!("expected Path element, got {other:?}"),
+                    })
+                    .collect();
+                check!(ends == [("a", "R", "b"), ("b", "S", "c")]);
+                check!(where_clause.is_some());
+            }
+            other => panic!("expected ExistsInner::Pattern, got {other:?}"),
+        },
+        other => panic!("expected Exists expression, got {other:?}"),
+    }
+}
+
+/// A part of an `EXISTS { … }` pattern may name its path, as a MATCH
+/// pattern part may; the pattern list survives serialisation.
+///
+/// Unit: `parse()` / AST `ExistsInner::Pattern`, `ToCypher::display`
+/// Precondition: `MATCH (a) WHERE EXISTS { p = (a)-[:R]->(b), (b)-[:S]->(c) } RETURN a;`.
+/// Expectation: the first part binds `p`; `display()` reproduces the query
+/// and the re-parsed AST equals the original.
+#[test]
+fn test_exists_pattern_list_path_variable_round_trips() {
+    use decypher::ast::ToCypher;
+    use decypher::ast::expr::{ExistsInner, Expression};
+
+    let source = "MATCH (a) WHERE EXISTS { p = (a)-[:R]->(b), (b)-[:S]->(c) } RETURN a;";
+    let query = parse(source).unwrap();
+    match match_where_clause(&query) {
+        Expression::Exists(e) => match e.inner.as_ref() {
+            ExistsInner::Pattern(p, None) => {
+                check!(p.parts.len() == 2);
+                check!(p.parts[0].variable.as_ref().unwrap().name.name == "p");
+                check!(p.parts[1].variable.is_none());
+            }
+            other => panic!("expected ExistsInner::Pattern without WHERE, got {other:?}"),
+        },
+        other => panic!("expected Exists expression, got {other:?}"),
+    }
+    let emitted = query.display().to_string();
+    check!(emitted == source, "emitted: {emitted}");
+    check!(parse(&emitted).unwrap() == query);
+}
+
 /// Unaffected: `EXISTS { (n)-[:R]->(m) }` without WHERE stays the pattern
 /// form with no predicate.
 ///
