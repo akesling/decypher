@@ -836,19 +836,7 @@ fn parse_atom(p: &mut Parser) {
         }
         SyntaxKind::KW_REDUCE => {
             if p.peek_next_non_trivia() == Some(SyntaxKind::L_PAREN) {
-                p.start_node(SyntaxKind::FUNCTION_INVOCATION);
-                p.start_node(SyntaxKind::FUNCTION_NAME);
-                p.start_node(SyntaxKind::SYMBOLIC_NAME);
-                p.bump();
-                p.builder.finish_node();
-                p.builder.finish_node();
-                p.skip_trivia();
-                p.bump();
-                p.skip_trivia();
                 parse_reduce_expr(p);
-                p.skip_trivia();
-                p.expect(SyntaxKind::R_PAREN);
-                p.builder.finish_node();
             } else {
                 p.start_node(SyntaxKind::VARIABLE);
                 p.start_node(SyntaxKind::SYMBOLIC_NAME);
@@ -1486,18 +1474,72 @@ fn parse_filter_like_expr(p: &mut Parser) {
     }
 }
 
+/// `reduce(acc = init, x IN list | step)` — openCypher's
+/// `<reduce expression>` (grammar/openCypher.bnf):
+///
+/// ```text
+/// <reduce expression> ::=
+///   REDUCE <left paren> <reduce accumulator initialization> <comma>
+///          <reduce element source> <reduce step> <right paren>
+/// <reduce accumulator initialization> ::=
+///   <binding variable> <equals operator> <value expression>
+/// <reduce element source> ::= <binding variable> IN <value expression>
+/// <reduce step> ::= <vertical bar> <value expression>
+/// ```
+///
+/// It is not a function invocation: its parts are not comma-separated
+/// expressions. Parsed as one, `acc = init` became a comparison and
+/// `x IN list` a membership test whose `IN` sat inside a `LIST_OP_EXPR`, so
+/// the argument splitter merged the element source into the step and the
+/// list was lost. The `REDUCE_EXPRESSION` node keeps each part where its
+/// role is unambiguous: the accumulator `VARIABLE`, the initial value
+/// between `=` and `,`, the element source as an `ID_IN_COLL` (the binder
+/// and collection shape list comprehensions and quantifiers share), and the
+/// step after `|`.
 fn parse_reduce_expr(p: &mut Parser) {
-    // reduce(accumulator = initial, variable IN list | expression)
+    p.start_node(SyntaxKind::REDUCE_EXPRESSION);
+    p.bump(); // REDUCE
+    p.skip_trivia();
+    p.expect(SyntaxKind::L_PAREN);
+    p.skip_trivia();
+    parse_binding_variable(p);
+    p.skip_trivia();
+    p.expect(SyntaxKind::EQ);
+    p.skip_trivia();
     expr_bp(p, Prec::MIN);
     p.skip_trivia();
     p.expect(SyntaxKind::COMMA);
     p.skip_trivia();
+    p.start_node(SyntaxKind::ID_IN_COLL);
+    parse_binding_variable(p);
+    p.skip_trivia();
+    p.expect(SyntaxKind::KW_IN);
+    p.skip_trivia();
     expr_bp(p, Prec::MIN);
+    p.builder.finish_node(); // ID_IN_COLL
     p.skip_trivia();
     p.expect(SyntaxKind::PIPE);
     p.skip_trivia();
     expr_bp(p, Prec::MIN);
     p.skip_trivia();
+    p.expect(SyntaxKind::R_PAREN);
+    p.builder.finish_node(); // REDUCE_EXPRESSION
+}
+
+/// A `<binding variable>` in binder position: an identifier, an escaped
+/// identifier or a keyword usable as a name. Anything else is reported, and
+/// leaves an empty `ERROR` node rather than letting what follows fill the
+/// binder's slot.
+fn parse_binding_variable(p: &mut Parser) {
+    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+        p.start_node(SyntaxKind::VARIABLE);
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+        p.builder.finish_node();
+    } else {
+        p.expect_one_of(&[Expected::Category(Cow::Borrowed("variable"))]);
+    }
 }
 
 fn is_clause_start_for_exists(p: &Parser) -> bool {

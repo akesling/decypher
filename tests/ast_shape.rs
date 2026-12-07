@@ -2534,3 +2534,171 @@ fn test_yield_where_round_trips() {
 
     check!(decypher::analyze("CALL test.labels() YIELD label AS l WHERE l <> 'B'").is_ok());
 }
+
+// ── reduce() ────────────────────────────────────────────────────────────
+//
+// openCypher's `<reduce expression>`:
+//   REDUCE ( <binding variable> = <value expression> ,
+//            <binding variable> IN <value expression> | <value expression> )
+// It is not a function invocation, and its `x IN list` part is not a
+// membership test: the AST carries all five parts.
+
+/// Extract the sole projected expression as a `ReduceExpression`.
+fn first_projection_reduce(query: &decypher::ast::Query) -> &decypher::ast::expr::ReduceExpression {
+    match first_projection_expr(query) {
+        decypher::ast::expr::Expression::Reduce(r) => r.as_ref(),
+        other => panic!("expected Reduce, got {other:?}"),
+    }
+}
+
+/// `reduce(acc = 0, x IN [1, 2, 3] | acc + x)` keeps its accumulator, its
+/// initial value, its element variable, its list and its step.
+///
+/// Unit: `parse()` / AST `Expression::Reduce`
+/// Precondition: `RETURN reduce(acc = 0, x IN [1, 2, 3] | acc + x);`.
+/// Expectation: `accumulator == "acc"`, `init` is `0`, `variable == "x"`,
+/// `list` is the three-element list literal and `step` is `acc + x`.
+#[test]
+fn test_reduce_keeps_every_part() {
+    use decypher::ast::expr::{BinaryOperator, Expression, Literal, NumberLiteral};
+
+    let query = parse("RETURN reduce(acc = 0, x IN [1, 2, 3] | acc + x);").unwrap();
+    let r = first_projection_reduce(&query);
+    check!(r.accumulator.name.name == "acc");
+    check!(matches!(
+        r.init.as_ref(),
+        Expression::Literal(Literal::Number(NumberLiteral::Integer(0)))
+    ));
+    check!(r.variable.name.name == "x");
+    match r.list.as_ref() {
+        Expression::Literal(Literal::List(l)) => {
+            check!(l.elements.len() == 3);
+        }
+        other => panic!("expected a list literal, got {other:?}"),
+    }
+    match r.step.as_ref() {
+        Expression::BinaryOp {
+            op: BinaryOperator::Add,
+            lhs,
+            rhs,
+            ..
+        } => {
+            check!(matches!(lhs.as_ref(), Expression::Variable(v) if v.name.name == "acc"));
+            check!(matches!(rhs.as_ref(), Expression::Variable(v) if v.name.name == "x"));
+        }
+        other => panic!("expected `acc + x`, got {other:?}"),
+    }
+}
+
+/// Each part may be a compound expression: the initial value, the list and
+/// the step are each the whole expression written in their slot, not a
+/// fragment of it.
+///
+/// Unit: `parse()` / AST `Expression::Reduce`
+/// Precondition: `MATCH (a) RETURN reduce(s = 1 + 2, x IN a.list + [3] | s * x - 1);`.
+/// Expectation: `init` is `1 + 2`, `list` is `a.list + [3]`, and `step` is
+/// `(s * x) - 1`.
+#[test]
+fn test_reduce_parts_are_whole_expressions() {
+    use decypher::ast::expr::{BinaryOperator, Expression};
+
+    let query =
+        parse("MATCH (a) RETURN reduce(s = 1 + 2, x IN a.list + [3] | s * x - 1);").unwrap();
+    let r = first_projection_reduce(&query);
+    check!(r.accumulator.name.name == "s");
+    check!(matches!(
+        r.init.as_ref(),
+        Expression::BinaryOp {
+            op: BinaryOperator::Add,
+            ..
+        }
+    ));
+    check!(r.variable.name.name == "x");
+    match r.list.as_ref() {
+        Expression::BinaryOp {
+            op: BinaryOperator::Add,
+            lhs,
+            ..
+        } => {
+            check!(matches!(lhs.as_ref(), Expression::PropertyLookup { .. }));
+        }
+        other => panic!("expected `a.list + [3]`, got {other:?}"),
+    }
+    match r.step.as_ref() {
+        Expression::BinaryOp {
+            op: BinaryOperator::Subtract,
+            lhs,
+            ..
+        } => {
+            check!(matches!(
+                lhs.as_ref(),
+                Expression::BinaryOp {
+                    op: BinaryOperator::Multiply,
+                    ..
+                }
+            ));
+        }
+        other => panic!("expected `s * x - 1`, got {other:?}"),
+    }
+}
+
+/// The binders are ordinary variables, so a contextual keyword may name
+/// either, and `reduce` itself stays usable as a variable name.
+///
+/// Unit: `parse()` / AST `Expression::Reduce`
+/// Precondition: `RETURN reduce(count = 0, key IN ['a'] | count + size(key));`
+/// and `WITH 1 AS reduce RETURN reduce;`.
+/// Expectation: the binders are `count` and `key`; `reduce` without a `(`
+/// parses as a variable.
+#[test]
+fn test_reduce_keyword_binders() {
+    let query = parse("RETURN reduce(count = 0, key IN ['a'] | count + size(key));").unwrap();
+    let r = first_projection_reduce(&query);
+    check!(r.accumulator.name.name == "count");
+    check!(r.variable.name.name == "key");
+
+    check!(parse("WITH 1 AS reduce RETURN reduce;").is_ok());
+}
+
+/// A `reduce` missing any of its parts is a syntax error, not a call with
+/// fewer arguments.
+///
+/// Unit: `parse()` error path
+/// Precondition: reduce calls missing the accumulator, `=`, the element
+/// source, `IN`, or the step.
+/// Expectation: `parse()` returns `Err` for every one.
+#[test]
+fn test_reduce_missing_part_is_rejected() {
+    for query in [
+        "RETURN reduce(0, x IN [1] | x)",
+        "RETURN reduce(acc, x IN [1] | acc + x)",
+        "RETURN reduce(acc = 0 | acc)",
+        "RETURN reduce(acc = 0, [1] | acc)",
+        "RETURN reduce(acc = 0, x [1] | acc + x)",
+        "RETURN reduce(acc = 0, x IN [1])",
+        "RETURN reduce(acc = 0, x IN [1] |)",
+    ] {
+        check!(parse(query).is_err(), "{query}");
+    }
+}
+
+/// `reduce` survives serialisation, and semantic analysis scopes its two
+/// binders over the step.
+///
+/// Unit: `ToCypher::display` / `parse` / `analyze`
+/// Precondition: `RETURN REDUCE(acc = 0, x IN [1, 2] | acc + x) AS total;`.
+/// Expectation: `display()` reproduces the query, the re-parsed AST equals
+/// the original, and `analyze` accepts it.
+#[test]
+fn test_reduce_round_trips() {
+    use decypher::ast::ToCypher;
+
+    let source = "RETURN REDUCE(acc = 0, x IN [1, 2] | acc + x) AS total;";
+    let query = parse(source).unwrap();
+    let emitted = query.display().to_string();
+    check!(emitted == source, "emitted: {emitted}");
+    let reparsed = parse(&emitted).unwrap();
+    check!(query == reparsed);
+
+    check!(decypher::analyze(source).is_ok());
+}

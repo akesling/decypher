@@ -871,6 +871,7 @@ impl ToCypher for Expression {
             Expression::Case(c) => c.write_cypher(w),
             Expression::ListComprehension(lc) => lc.write_cypher(w),
             Expression::PatternComprehension(pc) => pc.write_cypher(w),
+            Expression::Reduce(r) => r.write_cypher(w),
             Expression::All(fe) => {
                 write!(w, "ALL(")?;
                 fe.write_cypher(w)?;
@@ -1120,6 +1121,22 @@ impl ToCypher for FilterExpression {
             pred.write_cypher(w)?;
         }
         Ok(())
+    }
+}
+
+impl ToCypher for ReduceExpression {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        write!(w, "REDUCE(")?;
+        self.accumulator.write_cypher(w)?;
+        write!(w, " = ")?;
+        self.init.write_cypher(w)?;
+        write!(w, ", ")?;
+        self.variable.write_cypher(w)?;
+        write!(w, " IN ")?;
+        self.list.write_cypher(w)?;
+        write!(w, " | ")?;
+        self.step.write_cypher(w)?;
+        write!(w, ")")
     }
 }
 

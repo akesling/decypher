@@ -1461,6 +1461,7 @@ fn build_atom(a: Atom) -> Result<ast_c::Expression> {
         Atom::ListComprehension(lc) => build_list_comprehension(lc),
         Atom::PatternComprehension(pc) => build_pattern_comprehension(pc),
         Atom::FilterExpression(fe) => build_filter_expression(fe),
+        Atom::Reduce(r) => build_reduce(r),
         Atom::ExistsSubquery(es) => build_exists_subquery(es),
         Atom::CountSubquery(cs) => build_count_subquery(cs),
         Atom::CollectSubquery(cs) => build_collect_subquery(cs),
@@ -1800,6 +1801,46 @@ fn build_filter_expression(fe: FilterExpression) -> Result<ast_c::Expression> {
         predicate: pred.map(Box::new),
         span: sp,
     })))
+}
+
+fn build_reduce(r: ReduceExpr) -> Result<ast_c::Expression> {
+    let sp = span_of(r.syntax());
+    let accumulator = r
+        .accumulator()
+        .map(build_variable)
+        .ok_or_else(|| internal("missing accumulator in reduce", sp))?;
+    let init = r
+        .init()
+        .map(build_expression)
+        .transpose()?
+        .ok_or_else(|| internal("missing initial value in reduce", sp))?;
+    let id = r
+        .id_in_coll()
+        .ok_or_else(|| internal("missing element source in reduce", sp))?;
+    let variable = id
+        .variable()
+        .map(build_variable)
+        .ok_or_else(|| internal("missing element variable in reduce", sp))?;
+    let list = id
+        .collection()
+        .map(build_expression)
+        .transpose()?
+        .ok_or_else(|| internal("missing list in reduce", sp))?;
+    let step = r
+        .step()
+        .map(build_expression)
+        .transpose()?
+        .ok_or_else(|| internal("missing step in reduce", sp))?;
+    Ok(ast_c::Expression::Reduce(Box::new(
+        ast_c::ReduceExpression {
+            accumulator,
+            init: Box::new(init),
+            variable,
+            list: Box::new(list),
+            step: Box::new(step),
+            span: sp,
+        },
+    )))
 }
 
 fn build_exists_subquery(es: ExistsSubquery) -> Result<ast_c::Expression> {

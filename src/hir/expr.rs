@@ -74,6 +74,8 @@ pub enum ExprKind {
     PatternComprehension(PatternComprehension),
     /// A list comprehension `[var IN list [WHERE pred] | map]`.
     ListComprehension(ListComprehension),
+    /// A left fold `reduce(acc = init, var IN list | step)`.
+    Reduce(Reduce),
     /// An `EXISTS { … }` subquery expression.
     ExistsSubquery(ExistsSubquery),
     /// A `COUNT { … }` subquery expression.
@@ -309,6 +311,21 @@ pub struct ListComprehension {
     pub filter: Option<ExprId>,
     /// The map expression, or `None` for identity.
     pub map: Option<ExprId>,
+}
+
+/// A `reduce(acc = init, var IN list | step)` expression.
+#[derive(Debug, Clone)]
+pub struct Reduce {
+    /// The accumulator, in scope in `step` only.
+    pub accumulator: BindingId,
+    /// The accumulator's initial value.
+    pub init: ExprId,
+    /// The element variable, in scope in `step` only.
+    pub variable: BindingId,
+    /// The list folded over.
+    pub list: ExprId,
+    /// The accumulator's next value.
+    pub step: ExprId,
 }
 
 /// A pattern comprehension expression.

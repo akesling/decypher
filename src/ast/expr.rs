@@ -198,6 +198,8 @@ pub enum Expression {
     None(Box<FilterExpression>),
     /// `SINGLE(variable IN collection [WHERE predicate])`
     Single(Box<FilterExpression>),
+    /// `reduce(accumulator = init, variable IN list | step)`
+    Reduce(Box<ReduceExpression>),
     /// A parenthesized expression `(expr)`.
     Parenthesized(Box<Expression>),
     /// A relationships pattern used as an expression (e.g. inside `EXISTS`).
@@ -355,6 +357,27 @@ pub struct FilterExpression {
     /// Optional `WHERE` predicate tested for each element.
     pub predicate: Option<Box<Expression>>,
     /// Byte-offset span of the filter expression.
+    pub span: Span,
+}
+
+/// `reduce(accumulator = init, variable IN list | step)` — a left fold.
+///
+/// `accumulator` starts as `init`; for each element of `list`, bound to
+/// `variable`, it becomes the value of `step`. Both variables are in scope
+/// in `step` only: `init` and `list` are evaluated in the enclosing scope.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReduceExpression {
+    /// The accumulator variable.
+    pub accumulator: Variable,
+    /// The accumulator's initial value.
+    pub init: Box<Expression>,
+    /// The element variable bound to each item of `list`.
+    pub variable: Variable,
+    /// The list folded over.
+    pub list: Box<Expression>,
+    /// The step: the accumulator's next value.
+    pub step: Box<Expression>,
+    /// Byte-offset span of the `reduce(…)` expression.
     pub span: Span,
 }
 

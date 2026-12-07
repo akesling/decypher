@@ -303,6 +303,7 @@ pub enum Atom {
     ListComprehension(ListComprehension),
     PatternComprehension(PatternComprehension),
     FilterExpression(FilterExpression),
+    Reduce(ReduceExpr),
     ExistsSubquery(ExistsSubquery),
     CountSubquery(CountSubquery),
     CollectSubquery(CollectSubquery),
@@ -334,6 +335,7 @@ impl AstNode for Atom {
                 | SyntaxKind::LIST_COMPREHENSION
                 | SyntaxKind::PATTERN_COMPREHENSION
                 | SyntaxKind::FILTER_EXPRESSION
+                | SyntaxKind::REDUCE_EXPRESSION
                 | SyntaxKind::EXISTS_SUBQUERY
                 | SyntaxKind::COUNT_SUBQUERY
                 | SyntaxKind::COLLECT_SUBQUERY
@@ -371,6 +373,7 @@ impl AstNode for Atom {
             SyntaxKind::FILTER_EXPRESSION => {
                 FilterExpression::cast(syntax).map(Atom::FilterExpression)
             }
+            SyntaxKind::REDUCE_EXPRESSION => ReduceExpr::cast(syntax).map(Atom::Reduce),
             SyntaxKind::EXISTS_SUBQUERY => ExistsSubquery::cast(syntax).map(Atom::ExistsSubquery),
             SyntaxKind::COUNT_SUBQUERY => CountSubquery::cast(syntax).map(Atom::CountSubquery),
             SyntaxKind::COLLECT_SUBQUERY => {
@@ -401,6 +404,7 @@ impl AstNode for Atom {
             Atom::ListComprehension(it) => it.syntax(),
             Atom::PatternComprehension(it) => it.syntax(),
             Atom::FilterExpression(it) => it.syntax(),
+            Atom::Reduce(it) => it.syntax(),
             Atom::ExistsSubquery(it) => it.syntax(),
             Atom::CountSubquery(it) => it.syntax(),
             Atom::CollectSubquery(it) => it.syntax(),
@@ -1261,6 +1265,78 @@ impl PatternComprehension {
             .filter_map(|el| el.into_node())
             .filter_map(Expression::cast)
             .last()
+    }
+}
+
+// ============================================================
+// ReduceExpr
+// ============================================================
+
+/// `reduce(acc = init, x IN list | step)`.
+///
+/// Children, in order: `KW_REDUCE`, `(`, the accumulator `VARIABLE`, `=`,
+/// the initial value, `,`, an `ID_IN_COLL` holding the element binder and
+/// the list, `|`, the step, `)`. The initial value and the step may each be
+/// a flat chain of sibling expression nodes (see [`BinaryExpr::lhs`]); the
+/// last expression of a segment is the composed one.
+#[derive(Clone, Debug)]
+pub struct ReduceExpr(SyntaxNode);
+
+impl AstNode for ReduceExpr {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind == SyntaxKind::REDUCE_EXPRESSION
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        if Self::can_cast(syntax.kind()) {
+            Some(ReduceExpr(syntax))
+        } else {
+            None
+        }
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
+    }
+}
+
+impl ReduceExpr {
+    /// The last expression among the children strictly between the first
+    /// `from` token and the first `to` token after it (or the end).
+    fn segment(&self, from: SyntaxKind, to: Option<SyntaxKind>) -> Option<Expression> {
+        self.0
+            .children_with_tokens()
+            .skip_while(|el| el.as_token().map(|t| t.kind()) != Some(from))
+            .skip(1)
+            .take_while(|el| to.is_none() || el.as_token().map(|t| t.kind()) != to)
+            .filter_map(|el| el.into_node())
+            .filter(|n| n.kind() != SyntaxKind::ID_IN_COLL)
+            .filter_map(Expression::cast)
+            .last()
+    }
+
+    /// The accumulator: the variable before `=`.
+    pub fn accumulator(&self) -> Option<Variable> {
+        self.0
+            .children_with_tokens()
+            .take_while(|el| el.as_token().map(|t| t.kind()) != Some(SyntaxKind::EQ))
+            .filter_map(|el| el.into_node())
+            .find_map(Variable::cast)
+    }
+
+    /// The accumulator's initial value: the expression between `=` and `,`.
+    pub fn init(&self) -> Option<Expression> {
+        self.segment(SyntaxKind::EQ, Some(SyntaxKind::COMMA))
+    }
+
+    /// The element source `x IN list`.
+    pub fn id_in_coll(&self) -> Option<IdInColl> {
+        child(&self.0)
+    }
+
+    /// The step: the expression after `|`.
+    pub fn step(&self) -> Option<Expression> {
+        self.segment(SyntaxKind::PIPE, None)
     }
 }
 

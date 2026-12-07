@@ -363,6 +363,28 @@ impl<'ast> Visit<'ast> for NameResolver {
         self.scopes.pop_scope();
     }
 
+    fn visit_reduce_expression(&mut self, node: &'ast ReduceExpression) {
+        // `init` and `list` are evaluated in the enclosing scope; the
+        // accumulator and the element variable are bound for the step only.
+        self.visit_expression(&node.init);
+        self.visit_expression(&node.list);
+        self.scopes.push_scope();
+        for var in [&node.accumulator, &node.variable] {
+            if let Err(first_span) =
+                self.scopes
+                    .bind(&var.name.name, SymbolKind::ComprehensionVar, var.name.span)
+            {
+                self.emit(SemaError::RedeclaredVariable {
+                    name: var.name.name.clone(),
+                    first_span,
+                    redecl_span: var.name.span,
+                });
+            }
+        }
+        self.visit_expression(&node.step);
+        self.scopes.pop_scope();
+    }
+
     fn visit_pattern_comprehension(&mut self, node: &'ast PatternComprehension) {
         self.scopes.push_scope();
         if let Some(var) = &node.variable

@@ -38,7 +38,7 @@ use super::expr::{
     CollectionQuantifier, ComparisonOperator as HirComparisonOperator, CountSubquery,
     ExistsSubquery, ExprKind, HirExpr, ListComprehension as HirListComprehension,
     Literal as HirLiteral, MapProjectionItem as HirMapProjectionItem,
-    PatternComprehension as HirPatternComprehension, UnaryOp,
+    PatternComprehension as HirPatternComprehension, Reduce as HirReduce, UnaryOp,
 };
 use super::ops::{
     AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp, FilterOp,
@@ -1243,6 +1243,35 @@ impl<'cfg> LoweringContext<'cfg> {
                     predicate,
                 }
             }
+            Expression::Reduce(r) => {
+                // `init` and `list` are evaluated in the enclosing scope;
+                // the accumulator and the element variable are in scope in
+                // the step alone (as for a list comprehension's source).
+                let init = self.lower_expr(&r.init);
+                let list = self.lower_expr(&r.list);
+                let _scope = self.scope_stack.push_scope(&mut self.arenas);
+                let accumulator = self.scope_stack.bind(
+                    &mut self.arenas,
+                    &r.accumulator.name.name,
+                    BindingKind::ComprehensionVar,
+                    r.accumulator.name.span,
+                );
+                let variable = self.scope_stack.bind(
+                    &mut self.arenas,
+                    &r.variable.name.name,
+                    BindingKind::ComprehensionVar,
+                    r.variable.name.span,
+                );
+                let step = self.lower_expr(&r.step);
+                self.scope_stack.pop_scope();
+                ExprKind::Reduce(HirReduce {
+                    accumulator,
+                    init,
+                    variable,
+                    list,
+                    step,
+                })
+            }
             Expression::Parenthesized(inner) => {
                 // Lower directly; parenthesization is syntactic
                 return self.lower_expr(inner);
@@ -1822,6 +1851,7 @@ fn expr_span(expr: &Expression) -> Span {
         | Expression::Any(fe)
         | Expression::None(fe)
         | Expression::Single(fe) => fe.span,
+        Expression::Reduce(r) => r.span,
         Expression::Parenthesized(_) => Span::new(0, 0),
         Expression::Pattern(rp) => rp.span,
         Expression::Exists(ex) => ex.span,
